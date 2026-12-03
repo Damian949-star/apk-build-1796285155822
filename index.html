@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#07080c" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="AI Remaster" />
+  <meta name="description" content="On-Device Mobile AI Photo Remaster PWA with Web Worker Bilateral Denoising, Anti-Watercolor Micro-Texture Synthesis, and ONNX Runtime WebGPU/WASM." />
+  <title>Galaxy AI Photo Remaster</title>
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons CDN -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- ONNX Runtime Web CDN (for main thread inspection & worker reference) -->
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.18.0/dist/ort.min.js"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            oneui: {
+              bg: '#07080c',
+              card: '#12141c',
+              elevated: '#1b1e2b',
+              border: '#262a3b',
+              accent: '#4f7cff',
+              purple: '#9d5cff',
+              cyan: '#00e5ff'
+            }
+          },
+          fontFamily: {
+            sans: ['-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'Helvetica', 'Arial', 'sans-serif']
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    /* Mobile App Safe Area & Touch Ergonomics */
+    :root {
+      --sat: env(safe-area-inset-top, 0px);
+      --sab: env(safe-area-inset-bottom, 0px);
+    }
+
+    * {
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      background-color: #07080c;
+      color: #f3f4f6;
+      overscroll-behavior: none;
+      overflow: hidden;
+      height: 100%;
+      width: 100%;
+      touch-action: manipulation;
+    }
+
+    /* Custom Sleek Range Sliders for Mobile Thumb Control */
+    input[type="range"].oneui-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 6px;
+      background: #232738;
+      border-radius: 999px;
+      outline: none;
+    }
+    input[type="range"].oneui-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 3px solid #4f7cff;
+      box-shadow: 0 2px 10px rgba(79, 124, 255, 0.55);
+      cursor: pointer;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    input[type="range"].oneui-slider::-webkit-slider-thumb:active {
+      transform: scale(1.18);
+      box-shadow: 0 0 16px rgba(0, 229, 255, 0.9);
+    }
+
+    /* Samsung Galaxy AI Scanning Shimmer Animation */
+    @keyframes scanLaser {
+      0% {
+        top: -12%;
+        opacity: 0;
+      }
+      10% {
+        opacity: 1;
+      }
+      90% {
+        opacity: 1;
+      }
+      100% {
+        top: 102%;
+        opacity: 0;
+      }
+    }
+
+    @keyframes pulseGlow {
+      0%, 100% {
+        opacity: 0.45;
+      }
+      50% {
+        opacity: 0.95;
+      }
+    }
+
+    .ai-scan-bar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 72px;
+      background: linear-gradient(
+        180deg,
+        rgba(79, 124, 255, 0) 0%,
+        rgba(157, 92, 255, 0.28) 65%,
+        rgba(0, 229, 255, 0.85) 96%,
+        rgba(255, 255, 255, 1) 100%
+      );
+      box-shadow: 0 4px 24px rgba(0, 229, 255, 0.65);
+      animation: scanLaser 1.65s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      pointer-events: none;
+    }
+
+    .ai-shimmer-grid {
+      background-image: radial-gradient(rgba(0, 229, 255, 0.32) 1px, transparent 1px);
+      background-size: 16px 16px;
+      animation: pulseGlow 1.4s ease-in-out infinite;
+    }
+
+    /* Galaxy AI Gradient Button */
+    .galaxy-ai-btn {
+      background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 50%, #06b6d4 100%);
+      background-size: 200% 200%;
+      animation: gradientShift 4s ease infinite;
+    }
+    @keyframes gradientShift {
+      0% { background-position: 0% 50%; }
+      50% { background-position: 100% 50%; }
+      100% { background-position: 0% 50%; }
+    }
+
+    /* Hide scrollbars on horizontal pill bars */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+
+    /* Checkerboard background for transparent images */
+    .canvas-backdrop {
+      background-color: #090a0f;
+      background-image: 
+        linear-gradient(45deg, #11131c 25%, transparent 25%), 
+        linear-gradient(-45deg, #11131c 25%, transparent 25%), 
+        linear-gradient(45deg, transparent 75%, #11131c 75%), 
+        linear-gradient(-45deg, transparent 75%, #11131c 75%);
+      background-size: 20px 20px;
+      background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
+    }
+  </style>
+</head>
+<body class="flex justify-center items-center bg-[#040508] h-full w-full overflow-hidden">
+
+  <!-- Mobile Viewport Container: Fullscreen on Mobile Phones, Sleek Phone Frame on Desktop -->
+  <div id="app-shell" class="relative w-full h-full max-w-[480px] sm:h-[96vh] sm:max-h-[920px] sm:rounded-[38px] sm:border sm:border-white/10 sm:shadow-[0_0_80px_rgba(79,124,255,0.18)] bg-oneui-bg flex flex-col overflow-hidden">
+
+    <!-- ================= TOP APP BAR ================= -->
+    <header class="pt-[max(0.75rem,var(--sat))] px-3.5 pb-2.5 bg-oneui-bg/90 backdrop-blur-md border-b border-white/5 flex items-center justify-between z-30 shrink-0">
+      <div class="flex items-center gap-2">
+        <div class="w-8 h-8 rounded-xl galaxy-ai-btn flex items-center justify-center shadow-lg shadow-blue-500/25">
+          <i data-lucide="sparkles" class="w-4 h-4 text-white"></i>
+        </div>
+        <div>
+          <div class="flex items-center gap-1.5">
+            <h1 class="text-sm font-bold tracking-tight text-white">AI Remaster</h1>
+            <span id="engine-badge" class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-blue-500/15 text-blue-400 border border-blue-500/30">
+              Engine A • Local
+            </span>
+          </div>
+          <p id="photo-meta-label" class="text-[10px] text-gray-400 truncate max-w-[165px]">
+            On-Device Web Worker Pipeline
+          </p>
+        </div>
+      </div>
+
+      <!-- Top Right Quick Actions -->
+      <div class="flex items-center gap-1.5">
+        <!-- Upload / Import New Photo Button -->
+        <button id="btn-top-import" title="Import Photo from Phone" class="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-oneui-elevated hover:bg-white/10 active:scale-95 text-xs font-medium text-gray-200 border border-white/10 transition">
+          <i data-lucide="image-plus" class="w-3.5 h-3.5 text-blue-400"></i>
+          <span>Import</span>
+        </button>
+
+        <!-- PWA / GitHub Install Info Button -->
+        <button id="btn-pwa-info" title="Install App on Phone" class="p-2 rounded-xl bg-oneui-elevated hover:bg-white/10 active:scale-95 text-gray-300 border border-white/10 transition">
+          <i data-lucide="smartphone" class="w-4 h-4 text-cyan-400"></i>
+        </button>
+
+        <!-- Export Button -->
+        <button id="btn-open-export" class="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-95 text-xs font-semibold text-white shadow-md shadow-blue-600/30 transition">
+          <i data-lucide="download" class="w-3.5 h-3.5"></i>
+          <span>Save</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Hidden File Inputs for Mobile Gallery, Camera, and ONNX Model -->
+    <input id="file-input-gallery" type="file" accept="image/*" class="hidden" />
+    <input id="file-input-camera" type="file" accept="image/*" capture="environment" class="hidden" />
+    <input id="file-input-onnx" type="file" accept=".onnx" class="hidden" />
+
+    <!-- ================= MAIN INTERACTIVE VIEWPORT ================= -->
+    <main id="viewport-container" class="relative flex-1 w-full overflow-hidden canvas-backdrop flex items-center justify-center">
+
+      <!-- EMPTY / WELCOME STATE OVERLAY (When user wants to import or pick a photo) -->
+      <div id="empty-state-modal" class="hidden absolute inset-0 z-30 bg-oneui-bg/95 backdrop-blur-xl flex flex-col justify-between p-5 overflow-y-auto">
+        <div class="my-auto flex flex-col items-center text-center max-w-sm mx-auto w-full">
+          <div class="w-16 h-16 rounded-3xl galaxy-ai-btn flex items-center justify-center shadow-2xl shadow-purple-500/30 mb-4">
+            <i data-lucide="wand-sparkles" class="w-8 h-8 text-white"></i>
+          </div>
+          <h2 class="text-xl font-bold text-white tracking-tight">Samsung AI Photo Remaster</h2>
+          <p class="text-xs text-gray-400 mt-1.5 leading-relaxed">
+            100% private on-device restoration. Removes ISO noise, recovers skin &amp; foliage micro-texture without plastic artifacts, and sharpens edges inside a dedicated Web Worker.
+          </p>
+
+          <!-- Primary Mobile Import Actions -->
+          <div class="grid grid-cols-2 gap-2.5 w-full mt-5">
+            <button id="btn-modal-gallery" class="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl bg-gradient-to-b from-blue-600/25 to-blue-600/10 border border-blue-500/40 active:scale-95 transition">
+              <div class="w-10 h-10 rounded-full bg-blue-500/20 flex items-center justify-center">
+                <i data-lucide="images" class="w-5 h-5 text-blue-400"></i>
+              </div>
+              <div class="text-xs font-semibold text-white">Phone Gallery</div>
+              <div class="text-[10px] text-gray-400">Pick JPG, PNG, WEBP</div>
+            </button>
+
+            <button id="btn-modal-camera" class="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl bg-gradient-to-b from-purple-600/25 to-purple-600/10 border border-purple-500/40 active:scale-95 transition">
+              <div class="w-10 h-10 rounded-full bg-purple-500/20 flex items-center justify-center">
+                <i data-lucide="camera" class="w-5 h-5 text-purple-400"></i>
+              </div>
+              <div class="text-xs font-semibold text-white">Take Photo</div>
+              <div class="text-[10px] text-gray-400">Instant Camera Capture</div>
+            </button>
+          </div>
+
+          <!-- Sample Test Photos for Instant Inspection -->
+          <div class="w-full mt-5 text-left">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-[11px] font-semibold uppercase tracking-wider text-gray-400">Or Test Built-in Noisy Samples</span>
+              <button id="btn-close-empty-modal" class="text-[11px] text-blue-400 hover:underline">Resume current</button>
+            </div>
+            <div class="grid grid-cols-3 gap-2">
+              <button data-sample="portrait" class="sample-btn group p-2.5 rounded-xl bg-oneui-card border border-white/10 hover:border-blue-500/50 active:scale-95 transition text-left">
+                <div class="w-7 h-7 rounded-lg bg-amber-500/15 flex items-center justify-center mb-1.5">
+                  <i data-lucide="user-round" class="w-4 h-4 text-amber-400"></i>
+                </div>
+                <div class="text-[11px] font-semibold text-white">Night Portrait</div>
+                <div class="text-[9px] text-gray-400">High ISO Noise</div>
+              </button>
+              <button data-sample="landscape" class="sample-btn group p-2.5 rounded-xl bg-oneui-card border border-white/10 hover:border-blue-500/50 active:scale-95 transition text-left">
+                <div class="w-7 h-7 rounded-lg bg-cyan-500/15 flex items-center justify-center mb-1.5">
+                  <i data-lucide="mountain-snow" class="w-4 h-4 text-cyan-400"></i>
+                </div>
+                <div class="text-[11px] font-semibold text-white">Sunset City</div>
+                <div class="text-[9px] text-gray-400">Soft &amp; Dull Tone</div>
+              </button>
+              <button data-sample="macro" class="sample-btn group p-2.5 rounded-xl bg-oneui-card border border-white/10 hover:border-blue-500/50 active:scale-95 transition text-left">
+                <div class="w-7 h-7 rounded-lg bg-emerald-500/15 flex items-center justify-center mb-1.5">
+                  <i data-lucide="flower-2" class="w-4 h-4 text-emerald-400"></i>
+                </div>
+                <div class="text-[11px] font-semibold text-white">Macro Leaf</div>
+                <div class="text-[9px] text-gray-400">Micro-Texture</div>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- INTERACTIVE ZOOM/PAN STAGE -->
+      <div id="zoom-stage" class="relative w-full h-full flex items-center justify-center overflow-hidden touch-none select-none">
+        <!-- Wrapper that scales & translates together for synchronized Before/After comparison -->
+        <div id="canvas-transform-wrapper" class="relative origin-center transition-transform duration-75 ease-out will-change-transform">
+          <!-- AFTER (Remastered) Canvas sits at the base -->
+          <canvas id="canvas-after" class="block max-w-full max-h-full rounded-lg shadow-2xl"></canvas>
+
+          <!-- BEFORE (Original) Canvas clipped by split percentage -->
+          <div id="before-clip-layer" class="absolute inset-0 overflow-hidden pointer-events-none" style="clip-path: inset(0 50% 0 0);">
+            <canvas id="canvas-before" class="block w-full h-full rounded-lg"></canvas>
+          </div>
+
+          <!-- SAMSUNG AI SCANNING SHIMMER OVERLAY (Active during Web Worker processing) -->
+          <div id="scanning-overlay" class="hidden absolute inset-0 overflow-hidden rounded-lg pointer-events-none z-20">
+            <div class="absolute inset-0 bg-blue-950/20 ai-shimmer-grid"></div>
+            <div class="ai-scan-bar"></div>
+          </div>
+        </div>
+
+        <!-- SPLIT-SCREEN VERTICAL DIVIDER LINE & HANDLE -->
+        <div id="split-divider" class="absolute top-0 bottom-0 w-0.5 bg-white/90 shadow-[0_0_12px_rgba(0,229,255,0.9)] z-20 pointer-events-none" style="left: 50%;">
+          <!-- Touch Handle Pill -->
+          <div id="split-handle" class="pointer-events-auto absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-9 h-9 rounded-full bg-oneui-bg/90 border-2 border-white shadow-[0_0_20px_rgba(79,124,255,0.9)] flex items-center justify-center cursor-ew-resize active:scale-110 transition-transform">
+            <i data-lucide="move-horizontal" class="w-4 h-4 text-white"></i>
+          </div>
+        </div>
+
+        <!-- BEFORE / AFTER FLOATING BADGES -->
+        <div class="absolute top-3 left-3 z-20 pointer-events-none flex items-center gap-1.5">
+          <span class="px-2.5 py-1 rounded-full text-[10px] font-bold tracking-wider uppercase bg-black/70 text-gray-300 backdrop-blur-md border border-white/10">
+            Before
+          </span>
+        </div>
+        <div class="absolute top-3 right-3 z-20 pointer-events-none flex items-center gap-1.5">
+          <span id="after-badge-pill" class="px-2.5 py-1 rounded-full text-[10px] font-bold tracking-wider uppercase bg-blue-600/85 text-white backdrop-blur-md border border-blue-400/40 shadow-lg shadow-blue-500/20">
+            AI Remastered
+          </span>
+        </div>
+
+        <!-- REAL-TIME WORKER PROGRESS PILL -->
+        <div id="worker-status-pill" class="hidden absolute top-12 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-oneui-bg/90 backdrop-blur-xl border border-cyan-400/40 shadow-xl flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>
+          <span id="worker-status-text" class="text-[11px] font-semibold text-cyan-200 whitespace-nowrap">
+            Remastering inside Web Worker...
+          </span>
+        </div>
+
+        <!-- AI IMPROVEMENT METRICS TOAST (Appears after remastering) -->
+        <div id="metrics-pill-bar" class="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-md border border-white/10 pointer-events-none transition-opacity duration-300">
+          <span id="metric-noise" class="text-[10px] font-medium text-emerald-400 flex items-center gap-0.5">
+            <i data-lucide="shield-check" class="w-3 h-3"></i> -62% Noise
+          </span>
+          <span class="text-gray-600">•</span>
+          <span id="metric-texture" class="text-[10px] font-medium text-cyan-400">
+            +44% Micro-Texture
+          </span>
+          <span class="text-gray-600">•</span>
+          <span id="metric-time" class="text-[10px] text-gray-400">
+            48ms
+          </span>
+        </div>
+
+        <!-- ZOOM & QUICK COMPARE FLOATING HUD (Bottom of Viewport) -->
+        <div class="absolute bottom-2.5 inset-x-3 z-20 flex items-center justify-between pointer-events-none">
+          <!-- Zoom Presets (1x, 2x, 4x up to 400%) -->
+          <div class="pointer-events-auto flex items-center bg-oneui-bg/85 backdrop-blur-md p-1 rounded-full border border-white/10 shadow-lg">
+            <button data-zoom="1" class="zoom-preset-btn px-2.5 py-1 rounded-full text-[11px] font-bold bg-blue-600 text-white transition">1x</button>
+            <button data-zoom="2" class="zoom-preset-btn px-2.5 py-1 rounded-full text-[11px] font-bold text-gray-300 hover:text-white transition">2x</button>
+            <button data-zoom="4" class="zoom-preset-btn px-2.5 py-1 rounded-full text-[11px] font-bold text-gray-300 hover:text-white transition">4x</button>
+            <span id="zoom-readout" class="px-2 text-[10px] font-mono text-cyan-400">100%</span>
+          </div>
+
+          <!-- Center Split Reset & Hold-to-Original -->
+          <div class="pointer-events-auto flex items-center gap-1.5">
+            <button id="btn-center-split" title="Center Before/After Split" class="p-2 rounded-full bg-oneui-bg/85 backdrop-blur-md border border-white/10 text-gray-300 active:scale-90 transition">
+              <i data-lucide="columns-2" class="w-3.5 h-3.5"></i>
+            </button>
+            <button id="btn-open-picker-sheet" title="Switch or Upload Photo" class="p-2 rounded-full bg-oneui-bg/85 backdrop-blur-md border border-white/10 text-blue-400 active:scale-90 transition">
+              <i data-lucide="folder-open" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ================= BOTTOM ONEUI CONTROL DECK ================= -->
+    <section class="bg-oneui-card/95 backdrop-blur-2xl border-t border-white/10 px-3.5 pt-3 pb-[max(0.85rem,var(--sab))] z-30 shrink-0 flex flex-col gap-2.5">
+
+      <!-- ONE-TAP "AI AUTO REMASTER" HERO ACTION + ENGINE SWITCHER -->
+      <div class="flex items-center gap-2">
+        <button id="btn-ai-auto-remaster" class="flex-1 py-2.5 px-4 rounded-2xl galaxy-ai-btn text-white font-bold text-xs tracking-wide shadow-lg shadow-blue-600/30 active:scale-[0.98] transition flex items-center justify-center gap-2">
+          <i data-lucide="sparkles" class="w-4 h-4"></i>
+          <span>AI Auto Remaster</span>
+          <span class="text-[10px] font-normal bg-black/25 px-2 py-0.5 rounded-full">One-Tap</span>
+        </button>
+
+        <button id="btn-reset-params" title="Reset All Adjustments" class="p-2.5 rounded-2xl bg-oneui-elevated hover:bg-white/10 active:scale-95 text-gray-300 border border-white/10 transition">
+          <i data-lucide="rotate-ccw" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <!-- MODE TABS: Fine-Tune Sliders vs. Quick AI Presets vs. ONNX Engine B -->
+      <div class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-oneui-bg border border-white/5 text-[11px] font-semibold">
+        <but
